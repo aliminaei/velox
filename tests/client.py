@@ -125,6 +125,13 @@ class TestClient:
     async def delete(self, path: str, **kw: Any) -> ClientResponse:
         return await self.request("DELETE", path, **kw)
 
+
+    async def head(self, path: str, **kw: Any) -> ClientResponse:
+        return await self.request("HEAD", path, **kw)
+
+    async def options(self, path: str, **kw: Any) -> ClientResponse:
+        return await self.request("OPTIONS", path, **kw)
+
     async def lifespan(self) -> "LifespanRunner":
         return LifespanRunner(self.app)
 

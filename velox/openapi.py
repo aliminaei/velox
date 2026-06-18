@@ -19,9 +19,12 @@ def build_openapi(
     title: str,
     version: str,
     description: str = "",
+    security_schemes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     paths: dict[str, Any] = {}
     components: dict[str, Any] = {"schemas": {}}
+    if security_schemes:
+        components["securitySchemes"] = security_schemes
 
     def register_schema(adapter: TypeAdapter, name: str) -> dict[str, Any]:
         schema = adapter.json_schema(
@@ -88,6 +91,10 @@ def build_openapi(
                 op["parameters"] = params_doc
             if request_body is not None:
                 op["requestBody"] = request_body
+            if route.meta.get("security") is not None:
+                op["security"] = route.meta["security"]
+            if route.meta.get("deprecated"):
+                op["deprecated"] = True
 
             path_item[method.lower()] = op
 
@@ -98,7 +105,7 @@ def build_openapi(
     }
     if description:
         doc["info"]["description"] = description
-    if components["schemas"]:
+    if components["schemas"] or components.get("securitySchemes"):
         doc["components"] = components
     return doc
 

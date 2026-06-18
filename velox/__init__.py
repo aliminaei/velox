@@ -14,6 +14,7 @@ from .requests import (
     PlainTextResponse,
     Request,
     Response,
+    StreamingResponse,
 )
 
 __version__ = "0.2.0"
@@ -27,6 +28,7 @@ __all__ = [
     "JSONResponse",
     "HTMLResponse",
     "PlainTextResponse",
+    "StreamingResponse",
     "Query",
     "Path",
     "Body",

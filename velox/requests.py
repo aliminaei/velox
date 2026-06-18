@@ -1,10 +1,13 @@
 """Request and Response primitives for the ASGI layer."""
 from __future__ import annotations
 
+import asyncio
 import json
 from http import HTTPStatus
 from typing import Any, AsyncIterator
 from urllib.parse import parse_qs
+
+from .exceptions import HTTPException
 
 
 class PayloadTooLarge(Exception):
@@ -15,13 +18,34 @@ class PayloadTooLarge(Exception):
         super().__init__(f"Request body exceeds limit of {limit} bytes")
 
 
+def _check_json_depth(obj: Any, max_depth: int, depth: int = 0) -> None:
+    """Recursively verify JSON nesting does not exceed max_depth."""
+    if depth > max_depth:
+        raise HTTPException(400, "JSON nesting too deep")
+    if isinstance(obj, dict):
+        for v in obj.values():
+            _check_json_depth(v, max_depth, depth + 1)
+    elif isinstance(obj, list):
+        for item in obj:
+            _check_json_depth(item, max_depth, depth + 1)
+
+
 class Request:
     """Lazily-parsed wrapper over the ASGI scope + receive channel."""
 
-    __slots__ = ("scope", "_receive", "path_params", "_body", "_query", "max_body_size")
+    __slots__ = (
+        "scope", "_receive", "path_params", "_body", "_query",
+        "max_body_size", "max_json_depth", "body_receive_timeout",
+        "request_id",
+    )
 
     def __init__(
-        self, scope: dict[str, Any], receive: Any, max_body_size: int | None = None
+        self,
+        scope: dict[str, Any],
+        receive: Any,
+        max_body_size: int | None = None,
+        max_json_depth: int | None = None,
+        body_receive_timeout: float | None = None,
     ) -> None:
         self.scope = scope
         self._receive = receive
@@ -29,6 +53,9 @@ class Request:
         self._body: bytes | None = None
         self._query: dict[str, list[str]] | None = None
         self.max_body_size = max_body_size
+        self.max_json_depth = max_json_depth
+        self.body_receive_timeout = body_receive_timeout
+        self.request_id: str = ""
 
     @property
     def method(self) -> str:
@@ -56,6 +83,7 @@ class Request:
     async def body(self) -> bytes:
         if self._body is None:
             limit = self.max_body_size
+            timeout = self.body_receive_timeout
             # Early reject using Content-Length when the client declares one.
             if limit is not None:
                 cl = self.headers.get("content-length")
@@ -69,7 +97,13 @@ class Request:
             total = 0
             more = True
             while more:
-                msg = await self._receive()
+                try:
+                    if timeout is not None:
+                        msg = await asyncio.wait_for(self._receive(), timeout=timeout)
+                    else:
+                        msg = await self._receive()
+                except asyncio.TimeoutError:
+                    raise HTTPException(408, "Request timeout reading body")
                 chunk = msg.get("body", b"")
                 total += len(chunk)
                 if limit is not None and total > limit:
@@ -83,7 +117,10 @@ class Request:
         data = await self.body()
         if not data:
             return None
-        return json.loads(data)
+        parsed = json.loads(data)
+        if self.max_json_depth is not None:
+            _check_json_depth(parsed, self.max_json_depth)
+        return parsed
 
 
 class Response:
@@ -139,3 +176,32 @@ class HTMLResponse(Response):
 
 class PlainTextResponse(Response):
     media_type = "text/plain"
+
+
+class StreamingResponse(Response):
+    """Response that streams an async generator chunk-by-chunk without buffering."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes | str],
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+        media_type: str = "application/octet-stream",
+    ) -> None:
+        self.status_code = status_code
+        self.raw_headers: dict[str, str] = headers or {}
+        self.media_type = media_type
+        self.body_iterator = content
+
+    async def __call__(self, send: Any) -> None:
+        headers = [(b"content-type", self.media_type.encode("latin-1"))]
+        for k, v in self.raw_headers.items():
+            headers.append((k.encode("latin-1"), v.encode("latin-1")))
+        await send(
+            {"type": "http.response.start", "status": self.status_code, "headers": headers}
+        )
+        async for chunk in self.body_iterator:
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8")
+            await send({"type": "http.response.body", "body": chunk, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})

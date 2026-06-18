@@ -58,6 +58,8 @@ class SolvedDependencies:
     cache: dict[Callable[..., Any], Any] = field(default_factory=dict)
     # (gen_object, is_async) pairs to finalize after the response.
     teardowns: list[tuple[Any, bool]] = field(default_factory=list)
+    # Maps original callable -> replacement callable (for testing).
+    overrides: dict[Callable[..., Any], Callable[..., Any]] = field(default_factory=dict)
 
     async def close(self, exc: BaseException | None = None) -> None:
         # Finalize in reverse order, LIFO, like a contextmanager stack.

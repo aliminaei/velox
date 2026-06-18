@@ -115,14 +115,29 @@ async def test_custom_exception_handler():
     assert r.status == 400 and r.json == {"custom": "boom"}
 
 
-async def test_unhandled_exception_reraises():
+async def test_unhandled_exception_returns_500():
     app = Velox()
 
     @app.get("/x")
     async def x() -> dict:
         raise ValueError("unexpected")
 
-    # No handler registered -> framework re-raises for server logs.
+    # No handler registered, debug=False (default) -> safe 500, no traceback leaked.
+    r = await TestClient(app).get("/x")
+    assert r.status == 500
+    assert r.json == {"detail": "Internal Server Error"}
+    assert "unexpected" not in r.text
+    assert "Traceback" not in r.text
+
+
+async def test_unhandled_exception_reraises_in_debug_mode():
+    app = Velox(debug=True)
+
+    @app.get("/x")
+    async def x() -> dict:
+        raise ValueError("unexpected")
+
+    # debug=True -> framework re-raises for server logs.
     with pytest.raises(ValueError, match="unexpected"):
         await TestClient(app).get("/x")
 

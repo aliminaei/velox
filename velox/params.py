@@ -19,6 +19,7 @@ from .dependencies import (
     SolvedDependencies,
     analyze_dependency,
 )
+from .exceptions import HTTPException
 from .requests import PayloadTooLarge, Request
 
 
@@ -191,8 +192,8 @@ async def _resolve_field(
         if body.value is ...:
             try:
                 body.value = await request.json()
-            except PayloadTooLarge:
-                raise  # must surface as 413, not 422
+            except (PayloadTooLarge, HTTPException):
+                raise  # must surface as 413/400/408, not 422
             except Exception:
                 body.value = None
         raw = body.value
@@ -221,8 +222,16 @@ async def _resolve_dependency(
     solved: SolvedDependencies,
     errors: list[dict[str, Any]],
 ) -> Any:
-    if node.use_cache and node.call in solved.cache:
-        return solved.cache[node.call]
+    # Honor dependency override; cache under the ORIGINAL callable key so that
+    # multiple references to the same dep share a single resolved value.
+    cache_key = node.call
+    if solved.overrides and cache_key in solved.overrides:
+        node = analyze_dependency(
+            Depends(solved.overrides[cache_key], use_cache=node.use_cache), build_plan
+        )
+
+    if node.use_cache and cache_key in solved.cache:
+        return solved.cache[cache_key]
 
     kwargs: dict[str, Any] = {}
     for sub in node.plan.fields:
@@ -250,7 +259,7 @@ async def _resolve_dependency(
         result = await result
 
     if node.use_cache:
-        solved.cache[node.call] = result
+        solved.cache[cache_key] = result
     return result
 
 
