@@ -38,6 +38,16 @@ class DependencyNode:
     is_async_gen: bool
 
 
+def _check_callable(call: Any, checker: Callable[[Any], bool]) -> bool:
+    """Check call or its __call__ method (handles callable class instances)."""
+    if checker(call):
+        return True
+    call_method = getattr(type(call), "__call__", None)
+    if call_method is not None and call_method is not object.__call__:
+        return checker(call_method)
+    return False
+
+
 def analyze_dependency(dep: Depends, builder: Callable[..., Any]) -> DependencyNode:
     call = dep.dependency
     plan = builder(call)  # EndpointPlan, including nested Depends
@@ -45,9 +55,9 @@ def analyze_dependency(dep: Depends, builder: Callable[..., Any]) -> DependencyN
         call=call,
         plan=plan,
         use_cache=dep.use_cache,
-        is_async=inspect.iscoroutinefunction(call),
-        is_gen=inspect.isgeneratorfunction(call),
-        is_async_gen=inspect.isasyncgenfunction(call),
+        is_async=_check_callable(call, inspect.iscoroutinefunction),
+        is_gen=_check_callable(call, inspect.isgeneratorfunction),
+        is_async_gen=_check_callable(call, inspect.isasyncgenfunction),
     )
 
 

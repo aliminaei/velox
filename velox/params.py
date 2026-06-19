@@ -7,11 +7,11 @@ the plan: no reflection on the hot path.
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, get_type_hints
+from typing import Annotated, Any, Callable, get_type_hints
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field as PydanticField, TypeAdapter, ValidationError
 
 from .dependencies import (
     Depends,
@@ -28,39 +28,82 @@ class ParamSource(str, Enum):
     QUERY = "query"
     BODY = "body"
     HEADER = "header"
+    COOKIE = "cookie"
     REQUEST = "request"
     DEPENDS = "depends"
+    BACKGROUND_TASKS = "background_tasks"
+    WEBSOCKET = "websocket"
 
 
 class _Marker:
-    __slots__ = ("default", "source", "alias")
+    """Base class for parameter source markers (Query, Path, Body, Header, Cookie)."""
 
-    def __init__(self, default: Any, source: ParamSource, alias: str | None = None) -> None:
+    def __init__(
+        self,
+        default: Any,
+        source: ParamSource,
+        alias: str | None = None,
+        *,
+        gt: Any = None,
+        ge: Any = None,
+        lt: Any = None,
+        le: Any = None,
+        multiple_of: Any = None,
+        min_length: int | None = None,
+        max_length: int | None = None,
+        pattern: str | None = None,
+        strict: bool | None = None,
+    ) -> None:
         self.default = default
         self.source = source
         self.alias = alias
+        self.gt = gt
+        self.ge = ge
+        self.lt = lt
+        self.le = le
+        self.multiple_of = multiple_of
+        self.min_length = min_length
+        self.max_length = max_length
+        self.pattern = pattern
+        self.strict = strict
+
+    def _field_kwargs(self) -> dict[str, Any]:
+        """Return non-None constraint kwargs for Pydantic Field(...)."""
+        kw: dict[str, Any] = {}
+        for attr in ("gt", "ge", "lt", "le", "multiple_of", "min_length", "max_length", "pattern", "strict"):
+            v = getattr(self, attr, None)
+            if v is not None:
+                kw[attr] = v
+        return kw
 
 
 class Query(_Marker):
-    def __init__(self, default: Any = inspect.Parameter.empty) -> None:
-        super().__init__(default, ParamSource.QUERY)
+    def __init__(self, default: Any = inspect.Parameter.empty, **kw: Any) -> None:
+        super().__init__(default, ParamSource.QUERY, **kw)
 
 
 class Path(_Marker):
-    def __init__(self, default: Any = inspect.Parameter.empty) -> None:
-        super().__init__(default, ParamSource.PATH)
+    def __init__(self, default: Any = inspect.Parameter.empty, **kw: Any) -> None:
+        super().__init__(default, ParamSource.PATH, **kw)
 
 
 class Body(_Marker):
-    def __init__(self, default: Any = inspect.Parameter.empty) -> None:
-        super().__init__(default, ParamSource.BODY)
+    def __init__(self, default: Any = inspect.Parameter.empty, **kw: Any) -> None:
+        super().__init__(default, ParamSource.BODY, **kw)
 
 
 class Header(_Marker):
     def __init__(
-        self, default: Any = inspect.Parameter.empty, *, alias: str | None = None
+        self, default: Any = inspect.Parameter.empty, *, alias: str | None = None, **kw: Any
     ) -> None:
-        super().__init__(default, ParamSource.HEADER, alias)
+        super().__init__(default, ParamSource.HEADER, alias=alias, **kw)
+
+
+class Cookie(_Marker):
+    def __init__(
+        self, default: Any = inspect.Parameter.empty, *, alias: str | None = None, **kw: Any
+    ) -> None:
+        super().__init__(default, ParamSource.COOKIE, alias=alias, **kw)
 
 
 @dataclass(slots=True)
@@ -81,6 +124,7 @@ class EndpointPlan:
     fields: list[FieldPlan]
     is_async: bool
     return_model: type[BaseModel] | None
+    extra_responses: dict[int, dict] = field(default_factory=dict)
 
 
 _PLAN_STACK: set[Callable[..., Any]] = set()
@@ -97,6 +141,17 @@ def build_plan(
         hints = get_type_hints(endpoint)
     except Exception:
         hints = {}
+    # For callable class instances (e.g. security scheme objects), get_type_hints
+    # may return class-level annotations rather than __call__ annotations, causing
+    # method parameters to be missing.  Fall back to __call__ whenever any
+    # signature parameter is absent from the resolved hints.
+    if not all(p in hints for p in sig.parameters):
+        call_method = getattr(type(endpoint), "__call__", None)
+        if call_method is not None and call_method is not object.__call__:
+            try:
+                hints = get_type_hints(call_method)
+            except Exception:
+                pass
     fields: list[FieldPlan] = []
 
     for name, param in sig.parameters.items():
@@ -121,6 +176,21 @@ def build_plan(
             fields.append(FieldPlan(name, ParamSource.REQUEST, True, None, None, False))
             continue
 
+        # Lazy import to avoid circular imports; these are only set at registration time.
+        from .background import BackgroundTasks
+        if annotation is BackgroundTasks:
+            fields.append(FieldPlan(name, ParamSource.BACKGROUND_TASKS, True, None, None, False))
+            continue
+
+        # WebSocket detection (lazy import).
+        try:
+            from .websocket import WebSocket as _WebSocket
+            if annotation is _WebSocket:
+                fields.append(FieldPlan(name, ParamSource.WEBSOCKET, True, None, None, False))
+                continue
+        except ImportError:
+            pass
+
         marker = param.default if isinstance(param.default, _Marker) else None
         is_model = inspect.isclass(annotation) and issubclass(annotation, BaseModel)
         alias = getattr(marker, "alias", None)
@@ -139,7 +209,15 @@ def build_plan(
             default = param.default
 
         required = default is inspect.Parameter.empty
-        adapter = TypeAdapter(annotation)
+
+        # Apply per-field Pydantic constraints if the marker carries any.
+        fkw = marker._field_kwargs() if marker else {}
+        if fkw:
+            ann: Any = Annotated[annotation, PydanticField(**fkw)]
+        else:
+            ann = annotation
+        adapter = TypeAdapter(ann)
+
         fields.append(
             FieldPlan(name, source, required, default, adapter, is_model, alias)
         )
@@ -148,9 +226,17 @@ def build_plan(
     if not (inspect.isclass(return_model) and issubclass(return_model, BaseModel)):
         return_model = None
 
+    # Detect async for plain functions AND callable class instances (e.g. security schemes).
+    def _is_async(fn: Any) -> bool:
+        if inspect.iscoroutinefunction(fn):
+            return True
+        call_method = getattr(type(fn), "__call__", None)
+        return call_method is not None and call_method is not object.__call__ \
+            and inspect.iscoroutinefunction(call_method)
+
     return EndpointPlan(
         fields=fields,
-        is_async=inspect.iscoroutinefunction(endpoint),
+        is_async=_is_async(endpoint),
         return_model=return_model,
     )
 
@@ -170,13 +256,23 @@ class _BodyCache:
 
 async def _resolve_field(
     f: FieldPlan,
-    request: Request,
+    request: Any,  # Request | WebSocket
     body: _BodyCache,
     solved: SolvedDependencies,
     errors: list[dict[str, Any]],
 ) -> Any:
     if f.source is ParamSource.REQUEST:
         return request
+
+    if f.source is ParamSource.WEBSOCKET:
+        return request  # WebSocket is passed as the "request" in _ws_dispatch
+
+    if f.source is ParamSource.BACKGROUND_TASKS:
+        # Lazily create the BackgroundTasks instance on first use.
+        if request._background_tasks is None:
+            from .background import BackgroundTasks
+            request._background_tasks = BackgroundTasks()
+        return request._background_tasks
 
     if f.source is ParamSource.DEPENDS:
         return await _resolve_dependency(f.dep, request, body, solved, errors)
@@ -188,6 +284,9 @@ async def _resolve_field(
     elif f.source is ParamSource.HEADER:
         key = (f.alias or f.name.replace("_", "-")).lower()
         raw = request.headers.get(key, ...)
+    elif f.source is ParamSource.COOKIE:
+        key = f.alias or f.name
+        raw = request.cookies.get(key, ...)
     else:  # BODY
         if body.value is ...:
             try:
@@ -217,7 +316,7 @@ async def _resolve_field(
 
 async def _resolve_dependency(
     node: DependencyNode,
-    request: Request,
+    request: Any,
     body: _BodyCache,
     solved: SolvedDependencies,
     errors: list[dict[str, Any]],
@@ -264,7 +363,7 @@ async def _resolve_dependency(
 
 
 async def resolve_args(
-    plan: EndpointPlan, request: Request, solved: SolvedDependencies
+    plan: EndpointPlan, request: Any, solved: SolvedDependencies
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     errors: list[dict[str, Any]] = []

@@ -86,4 +86,4 @@ async def test_unsupported_scope_type_raises():
         pass
 
     with pytest.raises(RuntimeError, match="Unsupported scope"):
-        await app({"type": "websocket"}, receive, send)
+        await app({"type": "custom"}, receive, send)

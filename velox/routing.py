@@ -7,7 +7,7 @@ from typing import Any, Callable, Pattern
 # Converters map path-param types to regex fragments + a coercion fn.
 _CONVERTERS: dict[str, tuple[str, Callable[[str], Any]]] = {
     "str": (r"[^/]+", str),
-    "int": (r"[0-9]+", int),
+    "int": (r"-?[0-9]+", int),
     "float": (r"[0-9]+(?:\.[0-9]+)?", float),
     "path": (r".+", str),
 }
