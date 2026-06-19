@@ -35,7 +35,7 @@ def test_registered_path_always_resolves(segment):
         r = await TestClient(app).get(path)
         assert r.status == 200
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 @given(segment=_SAFE_PATH_SEGMENT)
@@ -56,7 +56,7 @@ def test_unregistered_path_returns_404(segment):
         r = await TestClient(app).get(f"/{segment}")
         assert r.status == 404
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +80,7 @@ def test_integer_path_param_round_trips(n):
         assert r.status == 200
         assert r.json["v"] == n
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 @given(s=st.text(min_size=0, max_size=200))
@@ -101,7 +101,7 @@ def test_missing_required_query_param_always_422(s):
         r = await TestClient(app).get("/q", query=s)
         assert r.status == 422
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +125,7 @@ def test_valid_int_query_param_accepted(n):
         assert r.status == 200
         assert r.json["n"] == n
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 @given(s=st.text(alphabet=st.characters(whitelist_categories=("L",)), min_size=1, max_size=20))
@@ -144,7 +144,7 @@ def test_non_numeric_int_query_param_always_422(s):
         r = await TestClient(app).get("/q", query=f"n={s}")
         assert r.status == 422
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ def test_deep_json_always_rejected(depth):
         r = await TestClient(app).post("/body", raw_body=body)
         assert r.status == 400
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
 
 
 @given(depth=st.integers(min_value=0, max_value=19))
@@ -199,4 +199,4 @@ def test_shallow_json_always_accepted(depth):
         r = await TestClient(app).post("/body", raw_body=body)
         assert r.status == 200
 
-    asyncio.get_event_loop().run_until_complete(run())
+    asyncio.run(run())
